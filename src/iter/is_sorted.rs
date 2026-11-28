@@ -245,3 +245,62 @@ fn not_sorted(sorted: &AtomicBool) -> bool {
 fn make_not_sorted(sorted: &AtomicBool) {
     sorted.store(false, Ordering::Relaxed);
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{iter::repeat_n, prelude::*};
+
+    use super::is_sorted;
+
+    // Empty parallel iterators are always sorted.
+    #[test]
+    fn no_element() {
+        let is_sorted = is_sorted(crate::iter::empty::<i32>(), i32::le);
+        assert!(is_sorted);
+    }
+
+    // 1-element parallel iterators are always sorted.
+    #[test]
+    fn one_element() {
+        let is_sorted = is_sorted([1].into_par_iter(), i32::le);
+        assert!(is_sorted);
+    }
+
+    #[test]
+    fn very_small_chunks() {
+        let par_iter = repeat_n(0, 8).with_min_len(0).with_max_len(1);
+        let is_sorted = is_sorted(par_iter, i32::le);
+        assert!(is_sorted);
+    }
+
+    #[test]
+    fn two_element_chunks() {
+        let par_iter = repeat_n(0, 8).with_min_len(1).with_max_len(2);
+        let is_sorted = is_sorted(par_iter, i32::le);
+        assert!(is_sorted);
+    }
+
+    #[test]
+    fn bigger_chunks() {
+        let par_iter = repeat_n(0, 20).with_min_len(3).with_max_len(5);
+        let is_sorted = is_sorted(par_iter, i32::le);
+        assert!(is_sorted);
+    }
+
+    #[test]
+    fn not_sorted() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let par_iter = repeat_n(0, 20).with_min_len(3).with_max_len(5);
+
+        // False after a number of comparisons are made.
+        // (Should be less than the number of elements)
+        let compare_count = AtomicUsize::new(0);
+        let is_sorted = is_sorted(par_iter, move |_, _| {
+            const MAX_COMPARE_COUNT: usize = 15;
+            compare_count.fetch_add(1, Ordering::SeqCst) < MAX_COMPARE_COUNT
+        });
+
+        assert!(!is_sorted);
+    }
+}
