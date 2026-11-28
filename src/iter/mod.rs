@@ -2415,6 +2415,8 @@ pub trait ParallelIterator: Sized + Send {
     /// assert!([1].into_par_iter().is_sorted());
     /// assert!([1, 2, 3].into_par_iter().is_sorted());
     /// assert!(![1, 3, 2].into_par_iter().is_sorted());
+    /// # // Equal elements are considered sorted too.
+    /// # assert!([1; 5].into_par_iter().is_sorted());
     /// ```
     #[expect(clippy::wrong_self_convention)]
     #[inline]
@@ -2422,12 +2424,7 @@ pub trait ParallelIterator: Sized + Send {
     where
         Self::Item: PartialOrd,
     {
-        #[inline]
-        fn compare_op<T: PartialOrd>(a: &T, b: &T) -> bool {
-            a <= b
-        }
-
-        self.is_sorted_by(compare_op::<Self::Item>)
+        self.is_sorted_by(PartialOrd::le)
     }
 
     /// Checks if elements of this parallel iterator are sorted
