@@ -130,6 +130,7 @@ mod inspect;
 mod interleave;
 mod interleave_shortest;
 mod intersperse;
+mod is_sorted;
 mod len;
 mod map;
 mod map_with;
@@ -2393,6 +2394,102 @@ pub trait ParallelIterator: Sized + Send {
             }
             Either::Right(list) => list,
         }
+    }
+
+    /// Checks if elements of this parallel iterator are sorted.
+    ///
+    /// If any consecutive pairs are not sorted, it will attempt to
+    /// stop every computation as soon as possible.
+    ///
+    /// The order elements are compared is not specified.
+    ///
+    /// If there is no element or only one element, the parallel iterator
+    /// is considered to be sorted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rayon::{prelude::*, iter::empty};
+    ///
+    /// assert!(empty::<i32>().is_sorted());
+    /// assert!([1].into_par_iter().is_sorted());
+    /// assert!([1, 2, 3].into_par_iter().is_sorted());
+    /// assert!(![1, 3, 2].into_par_iter().is_sorted());
+    /// # // Equal elements are considered sorted too.
+    /// # assert!([1; 5].into_par_iter().is_sorted());
+    /// ```
+    #[expect(clippy::wrong_self_convention)]
+    #[inline]
+    fn is_sorted(self) -> bool
+    where
+        Self::Item: PartialOrd,
+    {
+        self.is_sorted_by(PartialOrd::le)
+    }
+
+    /// Checks if elements of this parallel iterator are sorted
+    /// using the given comparison function.
+    ///
+    /// The function determines whether two elements are sorted.
+    ///
+    /// If any consecutive pairs are not sorted, it will attempt to
+    /// stop every computation as soon as possible.
+    ///
+    /// The order elements are compared is not specified.
+    ///
+    /// If there is no element or only one element, the parallel iterator
+    /// is considered to be sorted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rayon::{prelude::*, iter::empty};
+    ///
+    /// let strict_order = i32::lt;
+    ///
+    /// assert!(empty::<i32>().is_sorted_by(strict_order));
+    /// assert!([1].into_par_iter().is_sorted_by(strict_order));
+    /// assert!([1, 2, 3].into_par_iter().is_sorted_by(strict_order));
+    /// assert!(![1, 2, 2].into_par_iter().is_sorted_by(strict_order));
+    /// ```
+    #[expect(clippy::wrong_self_convention)]
+    #[inline]
+    fn is_sorted_by<F>(self, compare_op: F) -> bool
+    where
+        F: Fn(&Self::Item, &Self::Item) -> bool + Sync + Send,
+    {
+        is_sorted::is_sorted(self, compare_op)
+    }
+
+    /// Checks if elements of this parallel iterator are sorted
+    /// using the given key-extraction function.
+    ///
+    /// If there are any consecutive pairs whose keys are not sorted,
+    /// it will attempt to stop every computation as soon as possible.
+    ///
+    /// The order elements are compared is not specified.
+    ///
+    /// If there is no element or only one element, the parallel iterator
+    /// is considered to be sorted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rayon::{prelude::*, iter::empty};
+    ///
+    /// assert!(empty::<i32>().is_sorted_by_key(i32::abs));
+    /// assert!([1].into_par_iter().is_sorted_by_key(i32::abs));
+    /// assert!([1, -2, 3].into_par_iter().is_sorted_by_key(i32::abs));
+    /// assert!(![-2, 1, 3].into_par_iter().is_sorted_by_key(i32::abs));
+    /// ```
+    #[expect(clippy::wrong_self_convention)]
+    #[inline]
+    fn is_sorted_by_key<F, K>(self, key_op: F) -> bool
+    where
+        F: Fn(Self::Item) -> K + Sync + Send,
+        K: PartialOrd + Send,
+    {
+        self.map(key_op).is_sorted()
     }
 
     /// Internal method used to define the behavior of this parallel
