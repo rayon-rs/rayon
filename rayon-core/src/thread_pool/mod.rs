@@ -75,6 +75,13 @@ impl ThreadPool {
     /// thread-local data from the current thread will not be
     /// accessible.
     ///
+    /// # Warning: stack overflow
+    ///
+    /// The closure runs on a worker thread and uses that thread's stack. Deeply
+    /// recursive work can overflow the stack, especially if the pool was built
+    /// with a small stack size. Use [`ThreadPoolBuilder::stack_size()`] to
+    /// configure the worker thread stack size when needed.
+    ///
     /// # Warning: execution order
     ///
     /// If the current thread is part of a different thread pool, it will try to
