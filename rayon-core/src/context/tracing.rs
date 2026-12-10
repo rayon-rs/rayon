@@ -1,6 +1,7 @@
 //! [`TracingSpan`], a [`CapturedContext`] for `tracing` spans.
 
 use crate::CapturedContext;
+use tracing_core::{Dispatch, dispatcher, span::Id as SpanId};
 
 /// The current [`tracing`] span, as a [`CapturedContext`].
 ///
@@ -57,11 +58,14 @@ use crate::CapturedContext;
 /// of `A` while blocked within a nested span `B` therefore still reports `B`
 /// as current.
 ///
+/// [`tracing`]: https://docs.rs/tracing
+/// [`tracing::Span`]: https://docs.rs/tracing/latest/tracing/span/struct.Span.html
+/// [`tracing::dispatcher::set_default`]: https://docs.rs/tracing/latest/tracing/dispatcher/fn.set_default.html
 /// [`tracing_subscriber::Registry`]: https://docs.rs/tracing-subscriber/latest/tracing_subscriber/registry/struct.Registry.html
 #[derive(Debug)]
 pub struct TracingSpan {
-    id: tracing::span::Id,
-    dispatch: tracing::Dispatch,
+    id: SpanId,
+    dispatch: Dispatch,
     /// Whether this holds a reference to the span, keeping it alive for jobs
     /// that may outlive the code creating them.
     owned: bool,
@@ -80,7 +84,7 @@ impl CapturedContext for TracingSpan {
     fn capture_scoped() -> Option<Self> {
         // The dispatcher's current span, without the reference count that
         // `Span::current()` would add.
-        tracing::dispatcher::get_default(|dispatch| {
+        dispatcher::get_default(|dispatch| {
             let (id, _) = dispatch.current_span().into_inner()?;
             Some(TracingSpan {
                 id,
@@ -94,7 +98,7 @@ impl CapturedContext for TracingSpan {
         let Self { id, dispatch, .. } = self;
         // As the default, the dispatcher is also what jobs created inside `f`
         // capture from. `f` doesn't panic, so the span needs no guard to exit.
-        tracing::dispatcher::with_default(dispatch, || {
+        dispatcher::with_default(dispatch, || {
             dispatch.enter(id);
             f();
             dispatch.exit(id);
@@ -108,7 +112,7 @@ impl Drop for TracingSpan {
         // `tracing_subscriber`'s `Registry` does through the default
         // dispatcher, so that has to be the span's own.
         if self.owned {
-            tracing::dispatcher::with_default(&self.dispatch, || {
+            dispatcher::with_default(&self.dispatch, || {
                 self.dispatch.try_close(self.id.clone());
             });
         }

@@ -30,17 +30,18 @@ web_spin_lock = ["dep:wasm_sync"]
 context-propagation = []
 
 # Adds `TracingSpan`, a ready-made `CapturedContext` for `tracing` spans.
-tracing = ["context-propagation", "dep:tracing"]
+tracing = ["context-propagation", "dep:tracing-core"]
 
 [dependencies]
 crossbeam-deque.workspace = true
 crossbeam-utils.workspace = true
 wasm_sync = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
+tracing-core = { workspace = true, optional = true }
 
 [dev-dependencies]
 rand.workspace = true
 scoped-tls.workspace = true
+tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
