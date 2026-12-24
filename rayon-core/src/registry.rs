@@ -233,6 +233,28 @@ impl<'a> Drop for Terminator<'a> {
     }
 }
 
+/// Clears current-thread TLS if pool construction fails after takeover.
+///
+/// The `WorkerThread` itself stays leaked, matching successful
+/// `use_current_thread` builds. `spawn_fifo` can push `JobRef`s that point into
+/// `WorkerThread.fifo`; spawned workers may still steal and execute those jobs
+/// after `build()` fails, so freeing the allocation would be a use-after-free.
+///
+/// Declared after `Terminator` so this drops first: TLS is cleared, then
+/// `Terminator` shuts down any workers that were already spawned.
+struct CurrentThreadGuard(*mut WorkerThread);
+
+impl Drop for CurrentThreadGuard {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` came from `Box::into_raw` and is still the pointer
+        // stored in TLS by `WorkerThread::set_current`. The allocation remains
+        // leaked so outstanding FIFO jobs stay valid.
+        unsafe {
+            WorkerThread::unset_current(self.0);
+        }
+    }
+}
+
 impl Registry {
     pub(super) fn new<S>(
         mut builder: ThreadPoolBuilder<S>,
@@ -280,6 +302,10 @@ impl Registry {
         // If we return early or panic, make sure to terminate existing threads.
         let t1000 = Terminator(&registry);
 
+        // If we take over the current thread and then fail to spawn the rest of
+        // the pool, this guard clears TLS without freeing the `WorkerThread`.
+        let mut current_thread_guard = None;
+
         for (index, (worker, stealer)) in workers.into_iter().zip(broadcast_stealers).enumerate() {
             let thread = ThreadBuilder {
                 name: builder.get_thread_name(index),
@@ -305,6 +331,7 @@ impl Registry {
                     WorkerThread::set_current(worker_thread);
                     Latch::set(&registry.thread_infos[index].primed);
                 }
+                current_thread_guard = Some(CurrentThreadGuard(worker_thread));
                 continue;
             }
 
@@ -313,7 +340,10 @@ impl Registry {
             }
         }
 
-        // Returning normally now, without termination.
+        // Returning normally now, without termination or clearing current-thread TLS.
+        if let Some(guard) = current_thread_guard {
+            mem::forget(guard);
+        }
         mem::forget(t1000);
 
         Ok(registry)
@@ -709,6 +739,14 @@ impl WorkerThread {
         WORKER_THREAD_STATE.with(|t| {
             assert!(t.get().is_null());
             t.set(thread);
+        });
+    }
+
+    /// Clears the current thread's worker pointer without dropping the allocation.
+    unsafe fn unset_current(thread: *const WorkerThread) {
+        WORKER_THREAD_STATE.with(|t| {
+            assert!(t.get().eq(&thread));
+            t.set(ptr::null());
         });
     }
 
