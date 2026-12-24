@@ -37,8 +37,21 @@ where
     where
         C: UnindexedConsumer<I::Item>,
     {
-        let consumer1 = IntersperseConsumer::new(consumer, self.item);
-        self.base.drive_unindexed(consumer1)
+        if self.base.opt_len().is_some() {
+            // The base length is known exactly, so it will only split the
+            // consumer at exact item counts, and `clone_first` is accurate.
+            let consumer1 = IntersperseConsumer::new(consumer, self.item);
+            self.base.drive_unindexed(consumer1)
+        } else {
+            // With a truly unindexed base, a split-off left part may produce
+            // no items at all (e.g. `filter` removing everything on the
+            // left), so we cannot know in advance whether the right part
+            // should start with a cloned item. Use a consumer that defers
+            // each separator between split parts until the reducer knows
+            // whether both sides produced anything.
+            let consumer1 = IntersperseUnindexedConsumer::new(consumer, self.item);
+            self.base.drive_unindexed(consumer1).part
+        }
     }
 
     fn opt_len(&self) -> Option<usize> {
@@ -303,7 +316,8 @@ where
         let right = IntersperseConsumer {
             base: right,
             item: self.item.clone(),
-            clone_first: true.into(),
+            // If the left part gets no items, the right part is still first.
+            clone_first: (index > 0 || self.clone_first.get()).into(),
         };
         self.base = left;
         (self, right, reducer)
@@ -396,5 +410,222 @@ where
 
     fn full(&self) -> bool {
         self.base.full()
+    }
+}
+
+/// Consumer for a truly unindexed base iterator.
+///
+/// Each split reserves a separate base consumer for the separator between
+/// the left and right parts, stored as the left part's `trailing_sep`. The
+/// separator is only fed to that consumer by the reducer, and only if both
+/// sides produced at least one item, so an empty left part (e.g. everything
+/// filtered out) does not leave a leading separator, and a discarded
+/// separator has no side effects on the base consumer.
+struct IntersperseUnindexedConsumer<C, T> {
+    base: C,
+    item: T,
+    trailing_sep: Option<(C, T)>,
+}
+
+impl<C, T> IntersperseUnindexedConsumer<C, T> {
+    fn new(base: C, item: T) -> Self {
+        IntersperseUnindexedConsumer {
+            base,
+            item,
+            trailing_sep: None,
+        }
+    }
+}
+
+struct IntersperseUnindexedResult<C, T>
+where
+    C: Consumer<T>,
+{
+    started: bool,
+    part: C::Result,
+    trailing_sep: Option<(C, T)>,
+}
+
+struct IntersperseUnindexedReducer<C, T>
+where
+    C: Consumer<T>,
+{
+    // Two reducers, so the left part, separator, and right part can all be
+    // combined in one `reduce` call.
+    base: C::Reducer,
+    extra: C::Reducer,
+    marker: std::marker::PhantomData<fn(T)>,
+}
+
+impl<C, T> Consumer<T> for IntersperseUnindexedConsumer<C, T>
+where
+    C: UnindexedConsumer<T>,
+    T: Clone + Send,
+{
+    type Folder = IntersperseUnindexedFolder<C, T>;
+    type Reducer = IntersperseUnindexedReducer<C, T>;
+    type Result = IntersperseUnindexedResult<C, T>;
+
+    fn split_at(self, index: usize) -> (Self, Self, Self::Reducer) {
+        // The left part is fed `index` items, plus the separators between
+        // them, and the separator after it gets its own base consumer.
+        let left_len = index.saturating_mul(2).saturating_sub(1);
+        let (left_base, rest, base_reducer) = self.base.split_at(left_len);
+        let (sep_base, right_base, extra_reducer) = rest.split_at(1);
+
+        let left = IntersperseUnindexedConsumer {
+            base: left_base,
+            item: self.item.clone(),
+            trailing_sep: Some((sep_base, self.item.clone())),
+        };
+        let right = IntersperseUnindexedConsumer {
+            base: right_base,
+            item: self.item,
+            trailing_sep: self.trailing_sep,
+        };
+        let reducer = IntersperseUnindexedReducer {
+            base: base_reducer,
+            extra: extra_reducer,
+            marker: std::marker::PhantomData,
+        };
+        (left, right, reducer)
+    }
+
+    fn into_folder(self) -> Self::Folder {
+        IntersperseUnindexedFolder {
+            base: self.base.into_folder(),
+            item: self.item,
+            started: false,
+            trailing_sep: self.trailing_sep,
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.base.full()
+    }
+}
+
+impl<C, T> UnindexedConsumer<T> for IntersperseUnindexedConsumer<C, T>
+where
+    C: UnindexedConsumer<T>,
+    T: Clone + Send,
+{
+    fn split_off_left(&self) -> Self {
+        let left_base = self.base.split_off_left();
+        let sep_base = self.base.split_off_left();
+        IntersperseUnindexedConsumer {
+            base: left_base,
+            item: self.item.clone(),
+            trailing_sep: Some((sep_base, self.item.clone())),
+        }
+    }
+
+    fn to_reducer(&self) -> Self::Reducer {
+        IntersperseUnindexedReducer {
+            base: self.base.to_reducer(),
+            extra: self.base.to_reducer(),
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
+struct IntersperseUnindexedFolder<C, T>
+where
+    C: Consumer<T>,
+{
+    base: C::Folder,
+    item: T,
+    started: bool,
+    trailing_sep: Option<(C, T)>,
+}
+
+impl<C, T> Folder<T> for IntersperseUnindexedFolder<C, T>
+where
+    C: Consumer<T>,
+    T: Clone,
+{
+    type Result = IntersperseUnindexedResult<C, T>;
+
+    fn consume(mut self, item: T) -> Self {
+        if self.started {
+            self.base = self.base.consume(self.item.clone());
+            if self.base.full() {
+                return self;
+            }
+        } else {
+            self.started = true;
+        }
+        self.base = self.base.consume(item);
+        self
+    }
+
+    fn consume_iter<I>(self, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let mut started = self.started;
+        let between_item = self.item;
+        let base = self.base.consume_iter(iter.into_iter().flat_map(|item| {
+            let first = if started {
+                Some(between_item.clone())
+            } else {
+                started = true;
+                None
+            };
+            first.into_iter().chain(iter::once(item))
+        }));
+        IntersperseUnindexedFolder {
+            base,
+            item: between_item,
+            started,
+            trailing_sep: self.trailing_sep,
+        }
+    }
+
+    fn complete(self) -> Self::Result {
+        IntersperseUnindexedResult {
+            started: self.started,
+            part: self.base.complete(),
+            trailing_sep: self.trailing_sep,
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.base.full()
+    }
+}
+
+impl<C, T> Reducer<IntersperseUnindexedResult<C, T>> for IntersperseUnindexedReducer<C, T>
+where
+    C: Consumer<T>,
+{
+    fn reduce(
+        self,
+        left: IntersperseUnindexedResult<C, T>,
+        right: IntersperseUnindexedResult<C, T>,
+    ) -> IntersperseUnindexedResult<C, T> {
+        let started = left.started || right.started;
+        let part = if left.started && right.started {
+            match left.trailing_sep {
+                Some((sep_consumer, sep_item)) => {
+                    let sep_part = sep_consumer.into_folder().consume(sep_item).complete();
+                    let part = self.base.reduce(left.part, sep_part);
+                    self.extra.reduce(part, right.part)
+                }
+                None => {
+                    debug_assert!(false, "missing separator consumer between split parts");
+                    self.base.reduce(left.part, right.part)
+                }
+            }
+        } else {
+            // One side produced nothing, so the separator between them is
+            // dropped without ever feeding it to its consumer.
+            self.base.reduce(left.part, right.part)
+        };
+        IntersperseUnindexedResult {
+            started,
+            part,
+            trailing_sep: right.trailing_sep,
+        }
     }
 }
