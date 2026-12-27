@@ -14,7 +14,9 @@ pub struct StepBy<I> {
 
 impl<I> StepBy<I> {
     /// Creates a new `StepBy` iterator.
+    #[track_caller]
     pub(super) fn new(base: I, step: usize) -> Self {
+        assert!(step != 0, "step must not be zero");
         StepBy { base, step }
     }
 }
@@ -107,7 +109,7 @@ where
     }
 
     fn split_at(self, index: usize) -> (Self, Self) {
-        let elem_index = Ord::min(index * self.step, self.len);
+        let elem_index = Ord::min(index.saturating_mul(self.step), self.len);
 
         let (left, right) = self.base.split_at(elem_index);
         (
