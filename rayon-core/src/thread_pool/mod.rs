@@ -112,6 +112,18 @@ impl ThreadPool {
     /// one one two two
     /// ```
     ///
+    /// # Warning: stack usage
+    ///
+    /// Each task the waiting worker runs uses space on that worker's stack.
+    /// If those tasks also call `install()` on another pool, several calls can
+    /// nest on the same stack before the first one returns. This can overflow
+    /// the stack even if your code has no explicit recursion.
+    ///
+    /// For example, instead of calling `install()` from each step of a parallel
+    /// reduction, consider installing the whole reduction in the target pool
+    /// once. [`ThreadPoolBuilder::stack_size()`] can also increase the stack
+    /// available to workers in the calling pool.
+    ///
     /// # Panics
     ///
     /// If `op` should panic, that panic will be propagated.
